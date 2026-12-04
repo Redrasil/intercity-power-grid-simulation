@@ -1,0 +1,36 @@
+# Test Case 1 — Sanity Grid
+# Schema version 1. Synthetic teaching data; not official utility measurements.
+# Expected design MST cost = 13 cost units.
+# Fault E05 isolates Ninh_Binh while keeping the other two cities powered.
+
+GRID_DATASET 1
+NAME sanity_grid
+DIRECTED 0
+OPERATING_MODE MST
+REDUNDANCY_BUDGET 0
+
+# id type label lat lon norm_x norm_y supply_MW demand_MW population
+NODES 5
+P_HOA_BINH PLANT Hoa_Binh_Hydro 20.817 105.337 0.48 0.27 100 0 0
+S_NORTH SUBSTATION Northern_Hub 20.950 105.650 0.53 0.29 0 0 0
+C_HA_NOI CITY Ha_Noi 21.028 105.854 0.58 0.25 0 20 10000
+C_HAI_PHONG CITY Hai_Phong 20.844 106.688 0.68 0.28 0 30 15000
+C_NINH_BINH CITY Ninh_Binh 20.250 105.974 0.59 0.37 0 40 20000
+
+# id from to construction_cost capacity_MW length_km
+EDGES 6
+E01 P_HOA_BINH S_NORTH 4 100 10
+E02 S_NORTH C_HA_NOI 3 100 15
+E03 S_NORTH C_HAI_PHONG 5 50 20
+E04 C_HA_NOI C_HAI_PHONG 2 70 8
+E05 C_HAI_PHONG C_NINH_BINH 4 40 12
+E06 C_HA_NOI C_NINH_BINH 10 30 25
+
+# Fault records: EDGE edge_id or NODE node_id
+FAULTS 1
+EDGE E05
+
+# Each entry is an edge_id to evaluate for scheduled shutdown
+MAINTENANCE_CANDIDATES 2
+E01
+E04
