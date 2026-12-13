@@ -1,0 +1,63 @@
+# Test Case 4 — Multi-Fault Maintenance and Rerouting
+# Synthetic teaching network: 1 plant, 6 substations, 8 cities (15 nodes total).
+# Five injected line failures create two consumer blackout components.
+# E02 is failed but the North Hub remains reachable through E05 + E13, enabling Dijkstra rerouting.
+# E11, E15 and E18 jointly isolate East Hub + City 7; E17 isolates City 8.
+# All costs, capacities, lengths and populations are modeled values.
+
+GRID_DATASET 1
+NAME multi_fault_maintenance
+DIRECTED 0
+OPERATING_MODE ALL_EDGES
+REDUNDANCY_BUDGET 0
+
+# id type label lat lon norm_x norm_y supply_MW demand_MW population
+NODES 15
+P_MAIN PLANT Main_Power_Plant 16.000 106.000 0.50 0.52 300 0 0
+S_CORE SUBSTATION Core_Hub 17.000 106.500 0.50 0.46 0 0 0
+S_NORTH SUBSTATION North_Hub 20.500 105.500 0.43 0.27 0 0 0
+S_CENTRAL SUBSTATION Central_Hub 16.500 107.000 0.56 0.48 0 0 0
+S_SOUTH SUBSTATION South_Hub 12.500 108.000 0.62 0.76 0 0 0
+S_EAST SUBSTATION East_Hub 14.000 109.000 0.73 0.68 0 0 0
+S_WEST SUBSTATION West_Hub 18.000 104.500 0.34 0.42 0 0 0
+C_ONE CITY City_One 21.000 105.800 0.45 0.22 0 35 12000
+C_TWO CITY City_Two 20.000 106.200 0.47 0.30 0 30 18000
+C_THREE CITY City_Three 16.800 107.300 0.59 0.45 0 40 22000
+C_FOUR CITY City_Four 16.200 107.600 0.61 0.50 0 25 10000
+C_FIVE CITY City_Five 12.800 108.300 0.65 0.75 0 30 16000
+C_SIX CITY City_Six 12.000 107.500 0.60 0.80 0 20 9000
+C_SEVEN CITY City_Seven 14.200 109.300 0.76 0.66 0 25 15000
+C_EIGHT CITY City_Eight 18.500 104.200 0.30 0.39 0 15 30000
+
+# id from to construction_cost capacity_MW length_km
+EDGES 18
+E01 P_MAIN S_CORE 1 300 10
+E02 S_CORE S_NORTH 2 100 8
+E03 S_NORTH C_ONE 3 50 5
+E04 S_NORTH C_TWO 4 50 6
+E05 S_CORE S_CENTRAL 5 120 15
+E06 S_CENTRAL C_THREE 6 60 7
+E07 S_CENTRAL C_FOUR 7 40 8
+E08 S_CORE S_SOUTH 8 100 25
+E09 S_SOUTH C_FIVE 9 40 6
+E10 S_SOUTH C_SIX 10 30 7
+E11 S_CORE S_EAST 11 80 30
+E12 S_EAST C_SEVEN 12 40 6
+E13 S_NORTH S_CENTRAL 13 60 12
+E14 S_CENTRAL S_SOUTH 14 80 10
+E15 S_SOUTH S_EAST 15 50 15
+E16 S_CORE S_WEST 16 30 18
+E17 S_WEST C_EIGHT 17 30 5
+E18 S_EAST S_WEST 18 20 18
+
+FAULTS 5
+EDGE E02
+EDGE E11
+EDGE E15
+EDGE E17
+EDGE E18
+
+MAINTENANCE_CANDIDATES 3
+E01
+E05
+E08
