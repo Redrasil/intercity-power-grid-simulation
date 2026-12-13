@@ -1,6 +1,6 @@
 # Inter-City Power Grid — Dataset Schema Proposal
 
-**Status:** Proposal for team adoption (pre-code)  
+**Status:** Working data and algorithm contract; see backend headers and focused tests
 **Prepared by:** Member 5 (`docs/report`)  
 **Target:** C++17, `std::ifstream` + `std::istringstream`  
 **Proposed location:** `docs/test_cases/SCHEMA_PROPOSAL.md`
@@ -142,16 +142,16 @@ For each candidate, report whether taking the line out of service disconnects an
 To keep team implementations consistent, adopt these semantics unless the team agrees on a documented change:
 
 1. **Kruskal:** run on all candidate edges whose endpoints are valid; sort by `(construction_cost, edge_id)`. It produces an MST for a connected graph or a minimum spanning forest otherwise.
-2. **Operating graph:** derive it from `OPERATING_MODE`; then remove injected failed edges and failed nodes for operational algorithms.
+2. **Operating graph:** the caller resolves `OPERATING_MODE` to an explicit list of built edge IDs (`operatingEdgeIds`), then passes that list and the relevant fault set to backend algorithms. The headers do not infer an MST-plus-redundancy selection.
 3. **Tarjan:** run on the selected operating graph. For an undirected graph, return bridges and articulation points. If the graph is a tree, every edge is a bridge.
-4. **N-1:** test each currently operating edge as a single additional failure, one at a time, from the same baseline state. Report newly disconnected city population and any demand that becomes unreachable.
+4. **N-1:** test each currently operating edge as a single additional failure, one at a time, from the same baseline state. Report newly disconnected city population and newly unreachable demand.
 5. **Blackout population:** sum the `population` of cities that cannot reach any functioning plant. Do not count substations or plants.
 6. **Max-flow:** use a super-source connected to each functioning plant with capacity equal to its available `supply_mw`; connect each city to a super-sink with capacity equal to its `demand_mw`; transmission edges use `capacity_mw`. Report total delivered MW and per-city sink-edge flow. For an undirected line, use a documented residual-network representation equivalent to a single net flow bounded by the line capacity.
 7. **City status:** `GREEN` if served flow meets demand (within a documented tolerance); `YELLOW` if served flow is greater than zero but below demand; `GRAY` if served flow is zero or no functioning plant can reach it. Population without power is a separate reachability/impact metric; do not infer it solely from total max-flow.
 8. **Per-city max-flow reproducibility:** total max-flow and min-cut capacity are invariant, but the distribution among city sink edges can differ when multiple maximum flows exist. For repeatable demo output, agree on deterministic adjacency/edge traversal order (recommended: input edge order, with node IDs as a final tie-breaker). In documentation, label a per-city allocation as a *reference valid flow* unless the implementation has adopted that deterministic rule.
 9. **Dijkstra:** use `length_km` as the path weight. Exclude failed edges and failed nodes. State whether the requested route is between nodes or from a plant to a city.
-10. **Repair comparisons:** all strategies must use the same initial fault set and the same repair-time/objective model. Recommended default objective: maximize cumulative population reconnected after each repair; nearest-first sorts failed edges by their own `length_km`; greedy selects the repair yielding the largest immediate increase in powered population; brute force enumerates all repair orders only for small fault counts (e.g. at most 6). Define tie-breaking by edge ID.
-11. **Undirected max-flow convention:** Member 1 and Member 2 should agree on a mathematically consistent residual-network model for undirected capacity-limited lines. The dataset's `DIRECTED 0` flag alone does not decide this implementation detail.
+10. **Repair comparisons:** all strategies use the same initial fault set and equal-duration repair steps. The objective is the sum of population without power over the `k` repair intervals (`N_0` through `N_(k-1)`); nearest-first sorts failed edges by their own `length_km`, greedy selects the largest immediate population recovery, and exhaustive optimal enumerates all orders only up to the configured small-fault limit. Ties use edge ID.
+11. **Undirected max-flow convention:** for `DIRECTED 0`, each physical line has one shared capacity. The residual network starts with capacity in both directions and updates the paired residual capacities together; the resulting net flow on the line is bounded by the line capacity.
 
 ## 4. Suggested C++17 data structures
 
