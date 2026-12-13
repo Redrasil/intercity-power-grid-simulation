@@ -1,239 +1,302 @@
 #ifndef POWER_GRID_DIJKSTRA_H
 #define POWER_GRID_DIJKSTRA_H
 
+// Dijkstra tren luoi dien dang van hanh.
+//
+//   findShortestPath         : duong ngan nhat giua hai dinh tren do thi van hanh G'
+//                              (bo qua canh/dinh nam trong faults).
+//   computeShortestDistances : khoang cach tu mot dinh den moi dinh toi duoc.
+//   planRepairRoute          : lo trinh cho doi sua chua tu kho den diem su co.
+//                              Doi di tren toan bo do thi G (ke ca canh dang hong),
+//                              vi doi di doc hanh lang duong day de toi noi sua.
+//
+// Trong so canh la lengthKm (>= 0). Do phuc tap moi lan chay: O((V + E) log V).
+
 #include "operating_graph.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <queue>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace power_grid {
 
+    namespace detail {
+
+        struct DijkstraArc {
+            std::size_t to;
+            std::size_t edgeIndex;  // chi so trong view.edges
+            double km;
+        };
+
+        using DijkstraAdjacency = std::vector<std::vector<DijkstraArc>>;
+
+        struct DijkstraTree {
+            std::vector<double> dist;
+            std::vector<std::size_t> prevNode;
+            std::vector<std::size_t> prevEdge;
+        };
+
+        inline constexpr std::size_t kNoIndex = std::numeric_limits<std::size_t>::max();
+
+        inline bool buildDijkstraAdjacency(const GraphDataset& graph,
+            const OperationalGraphView& view,
+            DijkstraAdjacency& adjacency,
+            std::string& message) {
+            adjacency.assign(view.nodes.size(), {});
+            for (std::size_t i = 0; i < view.edges.size(); ++i) {
+                const Edge& edge = *view.edges[i];
+                if (!std::isfinite(edge.lengthKm) || edge.lengthKm < 0.0) {
+                    message = "Edge length must be non-negative and finite.";
+                    return false;
+                }
+                const std::size_t from = view.nodeIndices.at(edge.from);
+                const std::size_t to = view.nodeIndices.at(edge.to);
+                adjacency[from].push_back({ to, i, edge.lengthKm });
+                if (!graph.directed) {
+                    adjacency[to].push_back({ from, i, edge.lengthKm });
+                }
+            }
+            return true;
+        }
+
+        inline DijkstraTree runDijkstra(const DijkstraAdjacency& adjacency,
+            std::size_t source) {
+            DijkstraTree tree;
+            tree.dist.assign(adjacency.size(), std::numeric_limits<double>::infinity());
+            tree.prevNode.assign(adjacency.size(), kNoIndex);
+            tree.prevEdge.assign(adjacency.size(), kNoIndex);
+
+            using Item = std::pair<double, std::size_t>;
+            std::priority_queue<Item, std::vector<Item>, std::greater<Item>> pending;
+            tree.dist[source] = 0.0;
+            pending.push({ 0.0, source });
+
+            while (!pending.empty()) {
+                const Item item = pending.top();
+                pending.pop();
+                if (item.first > tree.dist[item.second]) {
+                    continue;  // ban ghi cu
+                }
+                for (const DijkstraArc& arc : adjacency[item.second]) {
+                    const double candidate = item.first + arc.km;
+                    if (candidate < tree.dist[arc.to]) {
+                        tree.dist[arc.to] = candidate;
+                        tree.prevNode[arc.to] = item.second;
+                        tree.prevEdge[arc.to] = arc.edgeIndex;
+                        pending.push({ candidate, arc.to });
+                    }
+                }
+            }
+            return tree;
+        }
+
+    }  // namespace detail
+
     struct ShortestPathResult {
-        bool success = false;
-        bool reachable = false;
-        double totalLengthKm = 0.0;
-        std::string startNodeId;
-        std::string targetNodeId;
-        std::vector<std::string> pathNodeIds;
-        std::vector<std::string> pathEdgeIds;
+        bool success = false;      // false: du lieu/tham so sai
+        bool reachable = false;    // true: co duong tu source den target
+        std::string sourceId;
+        std::string targetId;
+        double distanceKm = 0.0;
+        std::vector<std::string> nodeIds;  // tu source den target
+        std::vector<std::string> edgeIds;  // cac canh tren duong di, theo thu tu
         std::string message;
     };
 
-    // Tìm đường đi ngắn nhất từ trạm startNodeId đến trạm targetNodeId
     inline ShortestPathResult findShortestPath(
         const GraphDataset& graph,
         const std::vector<std::string>& operatingEdgeIds,
-        const std::string& startNodeId,
-        const std::string& targetNodeId,
+        const std::string& sourceId,
+        const std::string& targetId,
         const std::vector<Fault>& faults = {}) {
         ShortestPathResult result;
-        result.startNodeId = startNodeId;
-        result.targetNodeId = targetNodeId;
-
-        if (startNodeId.empty() || targetNodeId.empty()) {
-            result.message = "Start and target node IDs must not be empty.";
-            return result;
-        }
+        result.sourceId = sourceId;
+        result.targetId = targetId;
 
         detail::OperationalGraphView view;
         if (!detail::buildOperationalGraphView(
             graph, operatingEdgeIds, faults, view, result.message)) {
             return result;
         }
-
-        bool startExists = false;
-        bool targetExists = false;
-        for (const Node& node : graph.nodes) {
-            if (node.id == startNodeId) {
-                startExists = true;
-            }
-            if (node.id == targetNodeId) {
-                targetExists = true;
-            }
-        }
-        if (!startExists || !targetExists) {
-            result.message = "Start and target node IDs must refer to existing nodes.";
+        const auto sourceIt = view.nodeIndices.find(sourceId);
+        const auto targetIt = view.nodeIndices.find(targetId);
+        if (sourceIt == view.nodeIndices.end() || targetIt == view.nodeIndices.end()) {
+            result.message = "Source or target node is missing or has failed.";
             return result;
         }
 
-        const auto startIt = view.nodeIndices.find(startNodeId);
-        const auto targetIt = view.nodeIndices.find(targetNodeId);
-        if (startIt == view.nodeIndices.end() || targetIt == view.nodeIndices.end()) {
-            result.success = true;
-            result.reachable = false;
-            result.message = "Start or target node is currently offline due to a fault.";
+        detail::DijkstraAdjacency adjacency;
+        if (!detail::buildDijkstraAdjacency(graph, view, adjacency, result.message)) {
             return result;
         }
 
-        for (const Edge* edge : view.edges) {
-            if (!std::isfinite(edge->lengthKm) || edge->lengthKm < 0.0) {
-                result.message = "Edge lengths must be non-negative and finite.";
-                return result;
-            }
-        }
-
-        // Dựng danh sách kề từ các cạnh đang vận hành (đã lọc bỏ cạnh/đỉnh hỏng)
-        struct AdjacentEdge {
-            std::size_t neighbor;
-            std::string edgeId;
-            double lengthKm;
-        };
-
-        const std::size_t nodeCount = view.nodes.size();
-        std::vector<std::vector<AdjacentEdge>> adjacency(nodeCount);
-        for (const Edge* edge : view.edges) {
-            const std::size_t from = view.nodeIndices.at(edge->from);
-            const std::size_t to = view.nodeIndices.at(edge->to);
-            adjacency[from].push_back({ to, edge->id, edge->lengthKm });
-            if (!graph.directed) {
-                adjacency[to].push_back({ from, edge->id, edge->lengthKm });
-            }
-        }
-
-        for (auto& neighbors : adjacency) {
-            std::sort(neighbors.begin(), neighbors.end(),
-                [](const AdjacentEdge& left, const AdjacentEdge& right) {
-                    return left.edgeId < right.edgeId;
-                });
-        }
-
-        // --- BƯỚC 1: KHỞI TẠO KHOẢNG CÁCH & HÀNG ĐỢI ƯU TIÊN ---
-        const std::size_t startIndex = startIt->second;
-        const std::size_t targetIndex = targetIt->second;
-        const double kInfinity = std::numeric_limits<double>::infinity();
-        const std::size_t kNoParent = std::numeric_limits<std::size_t>::max();
-
-        std::vector<double> dist(nodeCount, kInfinity);
-        std::vector<std::size_t> parentNode(nodeCount, kNoParent);
-        std::vector<std::string> parentEdgeId(nodeCount);
-        dist[startIndex] = 0.0;
-
-        using QueueEntry = std::pair<double, std::size_t>;
-        std::priority_queue<QueueEntry,
-            std::vector<QueueEntry>,
-            std::greater<QueueEntry>> pq;
-        pq.push({ 0.0, startIndex });
-
-        // --- BƯỚC 2 & 3: CHỌN ĐỈNH MIN VÀ CẬP NHẬT ĐỈNH KỀ ---
-        while (!pq.empty()) {
-            const double currentDist = pq.top().first;
-            const std::size_t u = pq.top().second;
-            pq.pop();
-
-            if (currentDist > dist[u]) {
-                continue;
-            }
-            if (u == targetIndex) {
-                break;
-            }
-
-            for (const AdjacentEdge& edge : adjacency[u]) {
-                const double candidateDist = dist[u] + edge.lengthKm;
-                if (candidateDist < dist[edge.neighbor]) {
-                    dist[edge.neighbor] = candidateDist;
-                    parentNode[edge.neighbor] = u;
-                    parentEdgeId[edge.neighbor] = edge.edgeId;
-                    pq.push({ candidateDist, edge.neighbor });
-                }
-            }
-        }
-
-        // --- BƯỚC 4: TRUY VẾT LỘ TRÌNH ĐỈNH VÀ CẠNH ---
-        if (!std::isfinite(dist[targetIndex])) {
-            result.success = true;
-            result.reachable = false;
-            result.message = "No operational path exists between start and target nodes.";
-            return result;
-        }
-
-        std::vector<std::string> nodes;
-        std::vector<std::string> edges;
-        for (std::size_t curr = targetIndex;
-            curr != kNoParent;
-            curr = parentNode[curr]) {
-            nodes.push_back(view.nodes[curr]->id);
-            if (parentNode[curr] != kNoParent) {
-                edges.push_back(parentEdgeId[curr]);
-            }
-        }
-        std::reverse(nodes.begin(), nodes.end());
-        std::reverse(edges.begin(), edges.end());
-
+        const detail::DijkstraTree tree =
+            detail::runDijkstra(adjacency, sourceIt->second);
         result.success = true;
+        if (!std::isfinite(tree.dist[targetIt->second])) {
+            result.message = "Target is not reachable from source.";
+            return result;
+        }
+
         result.reachable = true;
-        result.totalLengthKm = dist[targetIndex];
-        result.pathNodeIds = std::move(nodes);
-        result.pathEdgeIds = std::move(edges);
+        result.distanceKm = tree.dist[targetIt->second];
+        for (std::size_t node = targetIt->second; node != detail::kNoIndex;
+            node = tree.prevNode[node]) {
+            result.nodeIds.push_back(view.nodes[node]->id);
+            if (tree.prevEdge[node] != detail::kNoIndex) {
+                result.edgeIds.push_back(view.edges[tree.prevEdge[node]]->id);
+            }
+        }
+        std::reverse(result.nodeIds.begin(), result.nodeIds.end());
+        std::reverse(result.edgeIds.begin(), result.edgeIds.end());
         result.message = "Shortest path found.";
         return result;
     }
 
-    // Hàm mở rộng: Tìm đường ngắn nhất từ trạm xuất phát đến đầu mút gần hơn của tuyến dây bị đứt
-    inline ShortestPathResult findShortestPathToEdge(
+    struct DistanceMapResult {
+        bool success = false;
+        std::string sourceId;
+        // Chi chua cac dinh toi duoc tu source (ke ca chinh source, khoang cach 0).
+        std::unordered_map<std::string, double> distanceKm;
+        std::string message;
+    };
+
+    inline DistanceMapResult computeShortestDistances(
         const GraphDataset& graph,
         const std::vector<std::string>& operatingEdgeIds,
-        const std::string& startNodeId,
-        const std::string& targetEdgeId,
+        const std::string& sourceId,
         const std::vector<Fault>& faults = {}) {
-        ShortestPathResult result;
-        result.startNodeId = startNodeId;
+        DistanceMapResult result;
+        result.sourceId = sourceId;
 
-        if (targetEdgeId.empty()) {
-            result.message = "Target edge ID must not be empty.";
+        detail::OperationalGraphView view;
+        if (!detail::buildOperationalGraphView(
+            graph, operatingEdgeIds, faults, view, result.message)) {
+            return result;
+        }
+        const auto sourceIt = view.nodeIndices.find(sourceId);
+        if (sourceIt == view.nodeIndices.end()) {
+            result.message = "Source node is missing or has failed.";
             return result;
         }
 
-        const Edge* targetEdge = nullptr;
+        detail::DijkstraAdjacency adjacency;
+        if (!detail::buildDijkstraAdjacency(graph, view, adjacency, result.message)) {
+            return result;
+        }
+
+        const detail::DijkstraTree tree =
+            detail::runDijkstra(adjacency, sourceIt->second);
+        for (std::size_t node = 0; node < tree.dist.size(); ++node) {
+            if (std::isfinite(tree.dist[node])) {
+                result.distanceKm[view.nodes[node]->id] = tree.dist[node];
+            }
+        }
+        result.success = true;
+        result.message = "Shortest distances computed.";
+        return result;
+    }
+
+    struct RepairRoute {
+        bool success = false;
+        bool found = false;
+        std::string depotId;
+        std::string faultTargetId;
+        std::string arrivalNodeId;  // dau gan kho hon cua canh hong (hoac chinh dinh hong)
+        double distanceKm = 0.0;
+        std::vector<std::string> nodeIds;
+        std::vector<std::string> edgeIds;
+        std::string message;
+    };
+
+    // faultTargetId la id canh hoac id dinh bi su co. Doi sua chua di tren toan bo
+    // do thi (khong ap dung faults) va den dau gan hon cua canh hong.
+    inline RepairRoute planRepairRoute(const GraphDataset& graph,
+        const std::string& depotId,
+        const std::string& faultTargetId) {
+        RepairRoute route;
+        route.depotId = depotId;
+        route.faultTargetId = faultTargetId;
+
+        std::vector<std::string> allEdgeIds;
+        allEdgeIds.reserve(graph.edges.size());
         for (const Edge& edge : graph.edges) {
-            if (edge.id == targetEdgeId) {
-                targetEdge = &edge;
+            allEdgeIds.push_back(edge.id);
+        }
+
+        detail::OperationalGraphView view;
+        if (!detail::buildOperationalGraphView(
+            graph, allEdgeIds, {}, view, route.message)) {
+            return route;
+        }
+        const auto depotIt = view.nodeIndices.find(depotId);
+        if (depotIt == view.nodeIndices.end()) {
+            route.message = "Depot node does not exist.";
+            return route;
+        }
+
+        std::vector<std::string> targets;
+        for (const Edge& edge : graph.edges) {
+            if (edge.id == faultTargetId) {
+                targets = { edge.from, edge.to };
                 break;
             }
         }
-        if (targetEdge == nullptr) {
-            result.message = "Target edge ID must refer to an existing edge.";
-            return result;
+        if (targets.empty()) {
+            targets = { faultTargetId };
         }
 
-        const ShortestPathResult pathToFrom = findShortestPath(
-            graph, operatingEdgeIds, startNodeId, targetEdge->from, faults);
-        if (!pathToFrom.success) {
-            return pathToFrom;
+        detail::DijkstraAdjacency adjacency;
+        if (!detail::buildDijkstraAdjacency(graph, view, adjacency, route.message)) {
+            return route;
+        }
+        const detail::DijkstraTree tree =
+            detail::runDijkstra(adjacency, depotIt->second);
+
+        std::size_t best = detail::kNoIndex;
+        bool anyTargetExists = false;
+        for (const std::string& targetId : targets) {
+            const auto it = view.nodeIndices.find(targetId);
+            if (it == view.nodeIndices.end()) {
+                continue;
+            }
+            anyTargetExists = true;
+            if (std::isfinite(tree.dist[it->second]) &&
+                (best == detail::kNoIndex || tree.dist[it->second] < tree.dist[best])) {
+                best = it->second;
+            }
+        }
+        if (!anyTargetExists) {
+            route.message = "Fault target does not exist.";
+            return route;
         }
 
-        const ShortestPathResult pathToTo = findShortestPath(
-            graph, operatingEdgeIds, startNodeId, targetEdge->to, faults);
-        if (!pathToTo.success) {
-            return pathToTo;
+        route.success = true;
+        if (best == detail::kNoIndex) {
+            route.message = "Fault target is not reachable from the depot.";
+            return route;
         }
 
-        if (!pathToFrom.reachable && !pathToTo.reachable) {
-            result.success = true;
-            result.reachable = false;
-            result.message = "Neither endpoint of the target edge is reachable.";
-            return result;
+        route.found = true;
+        route.arrivalNodeId = view.nodes[best]->id;
+        route.distanceKm = tree.dist[best];
+        for (std::size_t node = best; node != detail::kNoIndex; node = tree.prevNode[node]) {
+            route.nodeIds.push_back(view.nodes[node]->id);
+            if (tree.prevEdge[node] != detail::kNoIndex) {
+                route.edgeIds.push_back(view.edges[tree.prevEdge[node]]->id);
+            }
         }
-        if (pathToFrom.reachable && !pathToTo.reachable) {
-            return pathToFrom;
-        }
-        if (!pathToFrom.reachable && pathToTo.reachable) {
-            return pathToTo;
-        }
-
-        if (pathToFrom.totalLengthKm != pathToTo.totalLengthKm) {
-            return pathToFrom.totalLengthKm < pathToTo.totalLengthKm
-                ? pathToFrom
-                : pathToTo;
-        }
-        return pathToFrom.targetNodeId <= pathToTo.targetNodeId
-            ? pathToFrom
-            : pathToTo;
+        std::reverse(route.nodeIds.begin(), route.nodeIds.end());
+        std::reverse(route.edgeIds.begin(), route.edgeIds.end());
+        route.message = "Repair route planned.";
+        return route;
     }
 
 }  // namespace power_grid
