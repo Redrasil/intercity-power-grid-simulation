@@ -9,8 +9,10 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <queue>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace power_grid {
@@ -306,7 +308,271 @@ inline N1ReliabilityResult analyzeN1Reliability(
     result.message = "N-1 analysis completed from an independent baseline per edge.";
     return result;
 }
+// ---------------------------------------------------------------------------
+// BFS dem thanh phan lien thong (TPLT) + Graph Center dat may phat du phong.
+//
+// Quy trinh sau su co:
+//   1) BFS tren do thi dang van hanh G' -> cac TPLT.
+//   2) TPLT khong chua nha may (NodeType::PLANT) la khu vuc mat dien.
+//   3) Moi khu vuc mat dien: chay Dijkstra tu tung dinh de tinh do lech tam
+//      ecc(v) = max d(v, u); dinh co ecc nho nhat la vi tri dat may phat.
+//
+// Do phuc tap: BFS O(V + E); Graph Center O(V * (V + E) log V) cho moi TPLT.
+// ---------------------------------------------------------------------------
 
+namespace detail {
+
+    struct WeightedArc {
+        std::size_t to;
+        double km;
+    };
+
+    using WeightedAdjacency = std::vector<std::vector<WeightedArc>>;
+
+    inline bool buildWeightedAdjacency(const OperationalGraphView& view,
+        WeightedAdjacency& adjacency,
+        std::string& message) {
+        adjacency.assign(view.nodes.size(), {});
+        for (const Edge* edge : view.edges) {
+            if (!std::isfinite(edge->lengthKm) || edge->lengthKm < 0.0) {
+                message = "Edge length must be non-negative and finite.";
+                return false;
+            }
+            const std::size_t from = view.nodeIndices.at(edge->from);
+            const std::size_t to = view.nodeIndices.at(edge->to);
+            adjacency[from].push_back({ to, edge->lengthKm });
+            adjacency[to].push_back({ from, edge->lengthKm });
+        }
+        return true;
+    }
+
+    // BFS: moi phan tu tra ve la danh sach chi so dinh cua mot TPLT.
+    inline std::vector<std::vector<std::size_t>> bfsComponents(
+        const WeightedAdjacency& adjacency) {
+        std::vector<std::vector<std::size_t>> components;
+        std::vector<bool> visited(adjacency.size(), false);
+        for (std::size_t start = 0; start < adjacency.size(); ++start) {
+            if (visited[start]) {
+                continue;
+            }
+            components.emplace_back();
+            std::queue<std::size_t> pending;
+            visited[start] = true;
+            pending.push(start);
+            while (!pending.empty()) {
+                const std::size_t node = pending.front();
+                pending.pop();
+                components.back().push_back(node);
+                for (const WeightedArc& arc : adjacency[node]) {
+                    if (!visited[arc.to]) {
+                        visited[arc.to] = true;
+                        pending.push(arc.to);
+                    }
+                }
+            }
+        }
+        return components;
+    }
+
+    // Dijkstra tu mot dinh tren G'; dinh khong toi duoc co khoang cach vo han.
+    inline std::vector<double> shortestDistances(const WeightedAdjacency& adjacency,
+        std::size_t source) {
+        std::vector<double> dist(adjacency.size(),
+            std::numeric_limits<double>::infinity());
+        using Item = std::pair<double, std::size_t>;
+        std::priority_queue<Item, std::vector<Item>, std::greater<Item>> pending;
+        dist[source] = 0.0;
+        pending.push({ 0.0, source });
+        while (!pending.empty()) {
+            const Item item = pending.top();
+            pending.pop();
+            if (item.first > dist[item.second]) {
+                continue;
+            }
+            for (const WeightedArc& arc : adjacency[item.second]) {
+                const double candidate = item.first + arc.km;
+                if (candidate < dist[arc.to]) {
+                    dist[arc.to] = candidate;
+                    pending.push({ candidate, arc.to });
+                }
+            }
+        }
+        return dist;
+    }
+
+    inline bool componentHasPlant(const OperationalGraphView& view,
+        const std::vector<std::size_t>& component) {
+        for (std::size_t node : component) {
+            if (view.nodes[node]->type == NodeType::PLANT) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+}  // namespace detail
+
+struct BfsComponentsResult {
+    bool success = false;
+    std::size_t componentCount = 0;
+    std::vector<std::vector<std::string>> components;     // id da sap xep
+    std::vector<bool> componentHasPlant;                   // song song voi components
+    std::vector<std::vector<std::string>> isolatedAreas;   // TPLT khong co nha may
+    std::string message;
+};
+
+inline BfsComponentsResult countComponentsBfs(
+    const GraphDataset& graph,
+    const std::vector<std::string>& operatingEdgeIds,
+    const std::vector<Fault>& faults = {}) {
+    BfsComponentsResult result;
+    if (graph.directed) {
+        result.message = "BFS component counting requires an undirected graph.";
+        return result;
+    }
+
+    detail::OperationalGraphView view;
+    if (!detail::buildOperationalGraphView(
+        graph, operatingEdgeIds, faults, view, result.message)) {
+        return result;
+    }
+    detail::WeightedAdjacency adjacency;
+    if (!detail::buildWeightedAdjacency(view, adjacency, result.message)) {
+        return result;
+    }
+
+    const auto components = detail::bfsComponents(adjacency);
+    for (const auto& component : components) {
+        std::vector<std::string> ids;
+        ids.reserve(component.size());
+        for (std::size_t node : component) {
+            ids.push_back(view.nodes[node]->id);
+        }
+        std::sort(ids.begin(), ids.end());
+
+        const bool hasPlant = detail::componentHasPlant(view, component);
+        result.componentHasPlant.push_back(hasPlant);
+        if (!hasPlant) {
+            result.isolatedAreas.push_back(ids);
+        }
+        result.components.push_back(std::move(ids));
+    }
+    result.componentCount = result.components.size();
+    result.success = true;
+    result.message = "BFS component counting completed.";
+    return result;
+}
+
+struct GeneratorPlacement {
+    std::size_t componentIndex = 0;
+    std::string nodeId;
+    std::string label;
+    double eccentricityKm = 0.0;     // khoang cach toi dinh xa nhat trong khu vuc
+    double totalDistanceKm = 0.0;    // tong khoang cach (dung de phan xu khi hoa)
+    std::size_t nodeCount = 0;
+    std::uint64_t population = 0;
+    double demandMW = 0.0;
+};
+
+struct BackupGeneratorResult {
+    bool success = false;
+    std::size_t componentCount = 0;
+    std::vector<GeneratorPlacement> placements;  // moi khu vuc mat dien mot may phat
+    std::string message;
+};
+
+// Graph Center cho tung khu vuc mat dien: chon dinh co ecc nho nhat; neu bang
+// nhau chon tong khoang cach nho hon, sau do chon id nho hon (ket qua on dinh).
+inline BackupGeneratorResult placeBackupGenerators(
+    const GraphDataset& graph,
+    const std::vector<std::string>& operatingEdgeIds,
+    const std::vector<Fault>& faults = {}) {
+    BackupGeneratorResult result;
+    if (graph.directed) {
+        result.message = "Backup generator placement requires an undirected graph.";
+        return result;
+    }
+
+    detail::OperationalGraphView view;
+    if (!detail::buildOperationalGraphView(
+        graph, operatingEdgeIds, faults, view, result.message)) {
+        return result;
+    }
+    detail::WeightedAdjacency adjacency;
+    if (!detail::buildWeightedAdjacency(view, adjacency, result.message)) {
+        return result;
+    }
+
+    const auto components = detail::bfsComponents(adjacency);
+    result.componentCount = components.size();
+    constexpr double kEpsilon = 1e-9;
+
+    for (std::size_t componentIndex = 0; componentIndex < components.size();
+        ++componentIndex) {
+        std::vector<std::size_t> members = components[componentIndex];
+        if (detail::componentHasPlant(view, members)) {
+            continue;  // van duoc cap dien tu nha may
+        }
+        std::sort(members.begin(), members.end(),
+            [&view](std::size_t a, std::size_t b) {
+                return view.nodes[a]->id < view.nodes[b]->id;
+            });
+
+        bool found = false;
+        std::size_t bestNode = 0;
+        double bestEcc = 0.0;
+        double bestSum = 0.0;
+        for (std::size_t candidate : members) {
+            const std::vector<double> dist =
+                detail::shortestDistances(adjacency, candidate);
+            double ecc = 0.0;
+            double sum = 0.0;
+            for (std::size_t other : members) {
+                ecc = std::max(ecc, dist[other]);
+                sum += dist[other];
+            }
+            const bool better =
+                !found || ecc < bestEcc - kEpsilon ||
+                (std::fabs(ecc - bestEcc) <= kEpsilon && sum < bestSum - kEpsilon);
+            if (better) {
+                found = true;
+                bestNode = candidate;
+                bestEcc = ecc;
+                bestSum = sum;
+            }
+        }
+
+        GeneratorPlacement placement;
+        placement.componentIndex = componentIndex;
+        placement.nodeId = view.nodes[bestNode]->id;
+        placement.label = view.nodes[bestNode]->label;
+        placement.eccentricityKm = bestEcc;
+        placement.totalDistanceKm = bestSum;
+        placement.nodeCount = members.size();
+        for (std::size_t node : members) {
+            const Node& city = *view.nodes[node];
+            if (city.type != NodeType::CITY) {
+                continue;
+            }
+            if (!std::isfinite(city.demandMW) || city.demandMW < 0.0) {
+                result.message = "City demand must be non-negative and finite.";
+                return result;
+            }
+            if (city.population >
+                std::numeric_limits<std::uint64_t>::max() - placement.population) {
+                result.message = "City population total exceeds the supported range.";
+                return result;
+            }
+            placement.population += city.population;
+            placement.demandMW += city.demandMW;
+        }
+        result.placements.push_back(std::move(placement));
+    }
+
+    result.success = true;
+    result.message = "Backup generator placement completed.";
+    return result;
+}
 }  // namespace power_grid
 
 #endif  // POWER_GRID_CONNECTIVITY_H
