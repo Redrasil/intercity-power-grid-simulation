@@ -1,0 +1,45 @@
+# Test Case 3 — Bottleneck and Overload
+# Synthetic teaching scenario: total demand 220 MW exceeds total installed simulation supply 160 MW.
+# E03 is intentionally narrow; cross-ties E08-E10 provide limited alternate routes.
+# Coordinates are illustrative map anchors, not surveyed facility locations.
+
+GRID_DATASET 1
+NAME bottleneck_overload
+DIRECTED 0
+OPERATING_MODE ALL_EDGES
+REDUNDANCY_BUDGET 0
+
+# id type label lat lon norm_x norm_y supply_MW demand_MW population
+NODES 10
+P_NORTH PLANT Northern_Plant 21.028 105.854 0.34 0.22 100 0 0
+P_SOUTH PLANT Southern_Plant 10.823 106.630 0.60 0.86 60 0 0
+S_NORTH SUBSTATION North_Hub 20.900 105.700 0.36 0.26 0 0 0
+S_MID SUBSTATION Central_Hub 17.500 106.500 0.48 0.50 0 0 0
+S_SOUTH SUBSTATION South_Hub 12.000 107.000 0.60 0.78 0 0 0
+C_ALPHA CITY Alpha_City 20.500 106.000 0.29 0.32 0 50 10000
+C_BRAVO CITY Bravo_City 17.800 106.800 0.47 0.48 0 70 20000
+C_CHARLIE CITY Charlie_City 12.300 107.200 0.62 0.75 0 60 30000
+C_DELTA CITY Delta_City 11.700 106.400 0.67 0.84 0 40 15000
+S_EAST SUBSTATION East_Tie_Hub 15.000 108.000 0.68 0.62 0 0 0
+
+# id from to construction_cost capacity_MW length_km
+EDGES 12
+E01 P_NORTH S_NORTH 1 100 10
+E02 S_NORTH C_ALPHA 2 50 8
+E03 S_NORTH S_MID 3 40 12
+E04 S_MID C_BRAVO 4 70 9
+E05 P_SOUTH S_SOUTH 5 60 11
+E06 S_SOUTH C_CHARLIE 6 40 7
+E07 S_SOUTH C_DELTA 7 40 8
+E08 S_MID S_SOUTH 8 30 18
+E09 C_ALPHA C_BRAVO 20 15 6
+E10 S_NORTH S_SOUTH 21 1 25
+E11 P_NORTH S_MID 22 4 15
+E12 S_SOUTH S_EAST 23 10 5
+
+FAULTS 0
+
+MAINTENANCE_CANDIDATES 3
+E03
+E05
+E08
