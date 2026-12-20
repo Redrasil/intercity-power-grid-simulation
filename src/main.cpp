@@ -1,4 +1,5 @@
 #include "backend/connectivity.h"
+#include "backend/dijkstra.h"
 #include "backend/graph.h"
 #include "backend/kruskal.h"
 #include "backend/maintenance.h"
@@ -29,9 +30,11 @@ enum class DemoMode {
     OVERVIEW,
     MST,
     CONNECTIVITY,
+    BACKUP_GENERATORS,
     N1,
     MAX_FLOW,
-    REPAIRS
+    REPAIRS,
+    DIJKSTRA
 };
 
 struct DemoState {
@@ -236,6 +239,7 @@ void setMode(DemoState& state, frontend::Canvas& canvas, DemoMode mode) {
     state.mode = mode;
     state.details.clear();
     canvas.ResetVisualization();
+    canvas.ClearSelection();
 
     const bool n1Mode = mode == DemoMode::N1;
     const std::vector<Fault> noFaults;
@@ -276,10 +280,80 @@ void setMode(DemoState& state, frontend::Canvas& canvas, DemoMode mode) {
     }
 
     if (mode == DemoMode::CONNECTIVITY || mode == DemoMode::OVERVIEW) {
+        if (mode == DemoMode::CONNECTIVITY) {
+            const power_grid::BfsComponentsResult bfs =
+                power_grid::countComponentsBfs(
+                    state.graph, state.operatingEdgeIds, displayFaults);
+            if (!bfs.success) {
+                state.status = "BFS failed: " + bfs.message;
+                return;
+            }
+
+            frontend::ConnectivityVisualResult visual;
+            visual.active = true;
+            visual.componentCount = static_cast<int>(bfs.componentCount);
+            for (const std::vector<std::string>& component : bfs.components) {
+                const int componentIndex =
+                    static_cast<int>(visual.components.size());
+                std::vector<int> viewComponent;
+                viewComponent.reserve(component.size());
+                for (const std::string& nodeId : component) {
+                    const auto viewId = state.nodeViewIds.find(nodeId);
+                    if (viewId == state.nodeViewIds.end()) {
+                        continue;
+                    }
+                    viewComponent.push_back(viewId->second);
+                    visual.nodeComponentMap.emplace(
+                        viewId->second, componentIndex);
+                }
+                visual.components.push_back(std::move(viewComponent));
+            }
+            canvas.SetConnectivityResult(visual);
+            state.status =
+                "BFS: " + std::to_string(bfs.componentCount) +
+                " components | areas without a plant: " +
+                std::to_string(bfs.isolatedAreas.size()) +
+                " | blackout population: " +
+                std::to_string(connectivity.blackoutPopulation);
+            return;
+        }
+
         state.status =
             "Tarjan: " + std::to_string(connectivity.componentCount) +
             " components | blackout population: " +
             std::to_string(connectivity.blackoutPopulation);
+        return;
+    }
+
+    if (mode == DemoMode::BACKUP_GENERATORS) {
+        const power_grid::BackupGeneratorResult placements =
+            power_grid::placeBackupGenerators(
+                state.graph, state.operatingEdgeIds, state.activeFaults);
+        if (!placements.success) {
+            state.status = "Backup placement failed: " + placements.message;
+            return;
+        }
+        state.status =
+            "Graph-center placements for " +
+            std::to_string(placements.placements.size()) +
+            " areas without an operating plant.";
+        for (const power_grid::GeneratorPlacement& placement :
+             placements.placements) {
+            state.details.push_back(
+                placement.nodeId + " (" + placement.label +
+                "): eccentricity " +
+                std::to_string(static_cast<int>(placement.eccentricityKm)) +
+                " km, population " +
+                std::to_string(placement.population) + ", demand " +
+                std::to_string(static_cast<int>(placement.demandMW)) + " MW");
+        }
+        if (!placements.placements.empty()) {
+            const auto viewId =
+                state.nodeViewIds.find(placements.placements.front().nodeId);
+            if (viewId != state.nodeViewIds.end()) {
+                canvas.SelectNode(viewId->second);
+            }
+        }
         return;
     }
 
@@ -356,6 +430,38 @@ void setMode(DemoState& state, frontend::Canvas& canvas, DemoMode mode) {
         } else {
             state.details.push_back(plans.exhaustiveOptimal.message);
         }
+        return;
+    }
+
+    if (mode == DemoMode::DIJKSTRA) {
+        const power_grid::ShortestPathResult path =
+            power_grid::findShortestPath(
+                state.graph, state.operatingEdgeIds,
+                "P_MAIN", "C_BRAVO", state.activeFaults);
+        if (!path.success || !path.reachable) {
+            state.status = "Dijkstra failed: " + path.message;
+            return;
+        }
+
+        frontend::PathVisualResult visual;
+        visual.active = true;
+        visual.sourceNodeId = state.nodeViewIds.at(path.sourceId);
+        visual.targetNodeId = state.nodeViewIds.at(path.targetId);
+        visual.totalDistanceKm = path.distanceKm;
+        visual.animateRepairCrew = true;
+        for (const std::string& nodeId : path.nodeIds) {
+            visual.orderedNodeIds.push_back(state.nodeViewIds.at(nodeId));
+        }
+        for (const std::string& edgeId : path.edgeIds) {
+            visual.pathEdgeIds.push_back(state.edgeViewIds.at(edgeId));
+        }
+        canvas.SetShortestPath(visual);
+        state.status =
+            "Dijkstra route " + path.sourceId + " -> " + path.targetId +
+            ": " +
+            std::to_string(static_cast<int>(path.distanceKm)) + " km.";
+        state.details.push_back("Nodes: " + joinIds(path.nodeIds));
+        state.details.push_back("Lines: " + joinIds(path.edgeIds));
     }
 }
 
@@ -412,9 +518,11 @@ const char* modeLabel(DemoMode mode) {
     case DemoMode::OVERVIEW: return "Overview";
     case DemoMode::MST: return "Kruskal MST";
     case DemoMode::CONNECTIVITY: return "Connectivity";
+    case DemoMode::BACKUP_GENERATORS: return "Backup generators";
     case DemoMode::N1: return "N-1 reliability";
     case DemoMode::MAX_FLOW: return "Max-Flow";
     case DemoMode::REPAIRS: return "Repair planning";
+    case DemoMode::DIJKSTRA: return "Dijkstra route";
     }
     return "Unknown";
 }
@@ -503,6 +611,12 @@ int main() {
         } else if (IsKeyPressed(KEY_FIVE)) {
             state.mode = DemoMode::REPAIRS;
             refresh();
+        } else if (IsKeyPressed(KEY_SIX)) {
+            state.mode = DemoMode::DIJKSTRA;
+            refresh();
+        } else if (IsKeyPressed(KEY_SEVEN)) {
+            state.mode = DemoMode::BACKUP_GENERATORS;
+            refresh();
         } else if (IsKeyPressed(KEY_ZERO)) {
             state.mode = DemoMode::OVERVIEW;
             refresh();
@@ -535,7 +649,8 @@ int main() {
         DrawText("INTERCITY POWER GRID | BACKEND + CANVAS DEMO",
                  30, 24, 18, RAYWHITE);
         DrawText(
-            "1 MST  2 Components  3 N-1  4 Max-Flow  5 Repair  0 Overview  "
+            "1 MST  2 BFS  3 N-1  4 Max-Flow  5 Repair  6 Dijkstra  "
+            "7 Backup gen  0 Overview  "
             "F Toggle faults  R Fit map  Esc Exit",
             30, 49, 14, Color{ 180, 193, 212, 255 });
         DrawText(

@@ -108,6 +108,7 @@ if not exist "$(OutDir)glfw3.dll" if exist "C:\vcpkg\packages\glfw3_x64-windows\
     <ClInclude Include="src\backend\kruskal.h" />
     <ClInclude Include="src\backend\operating_graph.h" />
     <ClInclude Include="src\backend\connectivity.h" />
+    <ClInclude Include="src\backend\dijkstra.h" />
     <ClInclude Include="src\backend\max_flow.h" />
     <ClInclude Include="src\backend\maintenance.h" />
     <ClInclude Include="src\frontend\canvas.h" />

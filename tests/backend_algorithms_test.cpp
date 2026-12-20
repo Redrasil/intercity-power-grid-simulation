@@ -1,4 +1,5 @@
 #include "../src/backend/connectivity.h"
+#include "../src/backend/dijkstra.h"
 #include "../src/backend/kruskal.h"
 #include "../src/backend/maintenance.h"
 #include "../src/backend/max_flow.h"
@@ -380,6 +381,53 @@ void testRepairStrategies() {
             "case 4 person-step totals mismatch");
 }
 
+void testBfsBackupPlacementAndDijkstra() {
+    using namespace power_grid;
+    const GraphDataset graph = readDataset(
+        "docs/test_cases/test_case_4_multi_fault_maintenance.txt");
+    const std::vector<std::string> edgeIds = allEdgeIds(graph);
+
+    const BfsComponentsResult bfs =
+        countComponentsBfs(graph, edgeIds, graph.faults);
+    require(bfs.success && bfs.componentCount == 3,
+            "case 4 BFS should find three components after initial faults");
+    require(bfs.isolatedAreas.size() == 2 &&
+                bfs.isolatedAreas[0] ==
+                    std::vector<std::string>{ "C_SEVEN", "S_EAST" } &&
+                bfs.isolatedAreas[1] ==
+                    std::vector<std::string>{ "C_EIGHT" },
+            "case 4 BFS isolated areas mismatch");
+
+    const BackupGeneratorResult placement =
+        placeBackupGenerators(graph, edgeIds, graph.faults);
+    require(placement.success && placement.placements.size() == 2,
+            "case 4 should place one backup generator per isolated area");
+    require(placement.placements[0].nodeId == "C_SEVEN" &&
+                std::abs(placement.placements[0].eccentricityKm - 6.0) < 1e-9 &&
+                placement.placements[0].population == 15'000,
+            "case 4 East-area graph center mismatch");
+    require(placement.placements[1].nodeId == "C_EIGHT" &&
+                placement.placements[1].eccentricityKm == 0.0 &&
+                placement.placements[1].population == 30'000,
+            "isolated City Eight should be its own backup location");
+
+    const ShortestPathResult path =
+        findShortestPath(graph, edgeIds, "P_MAIN", "C_ONE", graph.faults);
+    require(path.success && path.reachable &&
+                std::abs(path.distanceKm - 42.0) < 1e-9,
+            "case 4 Dijkstra should find the 42 km operating reroute");
+    require(path.edgeIds ==
+                std::vector<std::string>{ "E01", "E05", "E13", "E03" },
+            "case 4 Dijkstra reroute edges mismatch");
+
+    const RepairRoute route =
+        planRepairRoute(graph, "P_MAIN", "E17");
+    require(route.success && route.found &&
+                std::abs(route.distanceKm - 28.0) < 1e-9 &&
+                route.arrivalNodeId == "S_WEST",
+            "repair crew should reach the nearer endpoint of failed E17");
+}
+
 void testParallelEdgesAndValidation() {
     using namespace power_grid;
     GraphDataset graph;
@@ -438,6 +486,7 @@ int main() {
     testTarjanAndFaultImpact();
     testMaximumFlow();
     testRepairStrategies();
+    testBfsBackupPlacementAndDijkstra();
     testParallelEdgesAndValidation();
     std::cout << "All backend algorithm tests passed.\n";
     return 0;

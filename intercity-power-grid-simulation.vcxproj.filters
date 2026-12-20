@@ -35,6 +35,9 @@
     <ClInclude Include="src\backend\connectivity.h">
       <Filter>src\backend</Filter>
     </ClInclude>
+    <ClInclude Include="src\backend\dijkstra.h">
+      <Filter>src\backend</Filter>
+    </ClInclude>
     <ClInclude Include="src\backend\max_flow.h">
       <Filter>src\backend</Filter>
     </ClInclude>
