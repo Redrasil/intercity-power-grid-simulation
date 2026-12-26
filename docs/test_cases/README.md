@@ -2,7 +2,7 @@
 
 **Owner:** Member 5 (`docs/report`)  
 **Schema:** Version 1 — see [`SCHEMA_PROPOSAL.md`](SCHEMA_PROPOSAL.md)  
-**Status:** Pre-code reference results. These are hand-checkable expected outcomes for the proposed datasets, not results from the team's C++ application.
+**Status:** Reference calculations. Backend checks cover Kruskal, Tarjan/N-1, Edmonds-Karp, and repair ordering against cases 1, 3, and 4; the full Raylib application is not yet integrated or validated.
 
 ## 1. Purpose and interpretation
 
@@ -30,18 +30,31 @@ Use these conventions when comparing the hand calculations with the eventual C++
 
 1. **Kruskal:** sort by `(construction_cost, edge_id)` ascending. Accept an edge only when it joins two different components. The listed MST cost is the sum of accepted construction costs.
 2. **Tarjan:** run on an undirected graph. A bridge is an edge whose removal increases the number of connected components. An articulation point is a vertex whose removal increases the number of connected components. Every edge of a tree is a bridge.
-3. **Operating graph:** use the dataset's `OPERATING_MODE`. For case 2, the default file mode is `MST`; the redundancy experiment explicitly adds the two selected links described below.
+3. **Operating graph:** resolve the dataset's `OPERATING_MODE` to a list of built edge IDs, then apply failures. The backend functions take this operating-edge list explicitly. For case 2, the default file mode is `MST`; the redundancy experiment explicitly adds the two selected links described below.
 4. **Faults:** injected faults are removed from the operating graph before post-fault connectivity, flow, and Dijkstra checks. A failed node, if present, would also disable all incident lines.
 5. **Blackout population:** a city is counted as without power only if it cannot reach *any* functioning plant. Sum only the population values of those cities. A city may be reachable but partially supplied; that is a capacity shortfall, not a connectivity blackout.
-6. **Max-flow:** attach a super-source to each plant using `supply_mw`; attach each city to a super-sink using `demand_mw`; use `capacity_mw` on transmission lines. For an undirected line, the implementation should represent one net flow with absolute value bounded by that line's capacity.
+6. **Max-flow:** attach a super-source to each functioning plant using `supply_mw`; attach each city to a super-sink using `demand_mw`; use `capacity_mw` on transmission lines. For an undirected line, paired residual capacities represent one shared physical-line limit.
 7. **City status:** `GREEN` = demand fully met; `YELLOW` = positive flow below demand; `GRAY` = zero flow. A city can be `YELLOW` without contributing to blackout population if it remains connected to a plant.
 8. **Per-city flow caveat:** maximum total flow and min-cut capacity are invariant, but several maximum-flow solutions can distribute MW differently among cities. Per-city values below are one valid reference allocation from a deterministic traversal. The team should fix adjacency traversal order (preferably input order with an ID tie-break) before treating these exact city allocations as a C++ acceptance test.
-9. **N-1 reliability:** scan every currently built operating edge once, starting from the same healthy baseline each time. The *graph-connected reliability ratio* is the number of single-edge failures that leave the entire graph connected divided by the number of built edges. Also report blackout population, because a disconnected component may still contain another plant.
+9. **N-1 reliability:** scan every currently operating edge once, testing each failure independently from the same baseline. The *graph-connected reliability ratio* is the number of failures that preserve the baseline component count divided by the number of tested edges; for a connected baseline this is the fraction that leave the graph connected. Also report newly blacked-out population and unreachable demand, because a disconnected component may still contain another plant.
 10. **Maintenance:** temporarily remove one maintenance candidate from the stated operating graph and compare powered cities before and after. `BLOCKED` means at least one previously powered city loses access to every functioning plant. A line may be a graph bridge yet be safe for maintenance if every city still has access to another functioning plant.
 11. **Dijkstra:** use `length_km`, not cost or capacity, as the path weight. Failed edges are excluded.
-12. **Repair benchmark:** for case 4, each repair takes one equal time step. Greedy chooses the failed edge that immediately restores the largest population; ties use edge ID. Nearest-first sorts failed edges by their own `length_km`. Brute-force optimal minimizes total population-without-power time (person-steps) over all repair permutations; ties use edge ID. This simple equal-duration assumption is explicit so the ordering can be hand-checked.
+12. **Repair benchmark:** for case 4, each repair takes one equal time step. The objective is the sum of population without power over the `k` repair intervals (`N_0` through `N_(k-1)`). Greedy chooses the failed edge that immediately restores the largest population; ties use edge ID. Nearest-first sorts failed edges by their own `length_km`. Brute-force optimal minimizes person-steps over all repair permutations and is limited to small fault counts; ties use edge ID.
 
 ---
+
+## Backend algorithm checks
+
+From the repository root, compile and run the focused backend tests:
+
+```powershell
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror tests/backend_algorithms_test.cpp -o backend_algorithms_test.exe
+.\backend_algorithms_test.exe
+```
+
+The checks cover the case 1 MST and N-1 impact, case 3 Tarjan/N-1 and max-flow allocation, and case 4 connectivity and repair strategies. They do not validate the Raylib UI or the not-yet-integrated application entry point.
+
+Edmonds-Karp preserves node input order and traverses transmission edges by ascending edge ID. The case 3 test locks the resulting per-city reference allocation.
 
 ## 3. Test case 1 — Sanity grid
 
@@ -306,7 +319,7 @@ One valid reference allocation:
 
 All four cities remain connected to a plant, so **blackout population = 0** despite 65 MW of unmet demand.
 
-A minimum cut of **155 MW** is the set of physical lines:
+One minimum cut of **155 MW** uses these physical lines:
 
 - `E02`: 50 MW
 - `E03`: 40 MW
@@ -316,7 +329,7 @@ A minimum cut of **155 MW** is the set of physical lines:
 
 Total: `50 + 40 + 60 + 1 + 4 = 155 MW`.
 
-This cut demonstrates that the usable network corridor capacity can be lower than total plant supply.
+The minimum cut is not unique. Edmonds-Karp's residual reachability may instead return transmission lines `E02, E03, E10, E11` (95 MW) plus the super-source-to-`P_SOUTH` supply arc (60 MW), also totaling 155 MW. Both cuts show that usable corridor capacity can be lower than total plant supply.
 
 ### 5.4 Dijkstra and maintenance
 

@@ -23,6 +23,27 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\backend\graph.h">
+      <Filter>src\backend</Filter>
+    </ClInclude>
+    <ClInclude Include="src\backend\kruskal.h">
+      <Filter>src\backend</Filter>
+    </ClInclude>
+    <ClInclude Include="src\backend\operating_graph.h">
+      <Filter>src\backend</Filter>
+    </ClInclude>
+    <ClInclude Include="src\backend\connectivity.h">
+      <Filter>src\backend</Filter>
+    </ClInclude>
+    <ClInclude Include="src\backend\dijkstra.h">
+      <Filter>src\backend</Filter>
+    </ClInclude>
+    <ClInclude Include="src\backend\max_flow.h">
+      <Filter>src\backend</Filter>
+    </ClInclude>
+    <ClInclude Include="src\backend\maintenance.h">
+      <Filter>src\backend</Filter>
+    </ClInclude>
     <ClInclude Include="src\frontend\canvas.h">
       <Filter>src\frontend</Filter>
     </ClInclude>
